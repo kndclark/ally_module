@@ -6057,11 +6057,23 @@ static int asus_usb_rgb_apply_brightness(struct asus_usb_rgb_zone *zone)
 	feat_buf[4] = level;
 
 	scoped_guard(mutex, &rgb->io_mutex) {
-		hid_hw_power(rgb->hdev, PM_HINT_FULLON);
-		ret = hid_hw_output_report(rgb->hdev, out_buf, sizeof(out_buf));
-		hid_hw_power(rgb->hdev, PM_HINT_NORMAL);
+		/*
+		 * Send the primary brightness feature reports (0x5a and 0x5d).
+		 * These use the USB control endpoint and succeed reliably without
+		 * requiring the interface to be held open by userspace.
+		 */
+		ret = ally_dev_set_report(rgb->hdev, feat_buf, sizeof(feat_buf));
 		if (ret >= 0)
-			ret = ally_dev_set_report(rgb->hdev, feat_buf, sizeof(feat_buf));
+			ally_dev_set_report(rgb->hdev, out_buf, sizeof(out_buf));
+
+		/*
+		 * Also attempt interrupt OUT delivery on ep4 matching Armoury Crate.
+		 * Any error (e.g. -EAGAIN when closed) is non-fatal since the feature
+		 * reports already applied the hardware level.
+		 */
+		hid_hw_power(rgb->hdev, PM_HINT_FULLON);
+		hid_hw_output_report(rgb->hdev, out_buf, sizeof(out_buf));
+		hid_hw_power(rgb->hdev, PM_HINT_NORMAL);
 	}
 
 	if (ret >= 0)
