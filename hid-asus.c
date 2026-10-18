@@ -4535,9 +4535,10 @@ static void ally_x_input_close(struct input_dev *dev)
  * @buf: buffer containing the report to send
  * @len: length of the report
  *
- * The gamepad interface consumes force-feedback packets as output reports,
- * unlike the config interface which expects feature reports: a rumble packet
- * sent as HID_REQ_SET_REPORT would be rejected by the hardware.
+ * The gamepad interface consumes force-feedback packets as output reports.
+ * Because Interface 5 lacks an interrupt OUT endpoint, hid_hw_output_report()
+ * returns -ENOSYS; fallback to a SET_REPORT control transfer on endpoint 0 per
+ * the USB HID specification.
  *
  * Return: count of data transferred, negative if error
  */
@@ -4546,12 +4547,19 @@ static int ally_x_send_ff_report(struct ally_handheld *ally,
 				 const u8 *buf, size_t len)
 {
 	u8 *dmabuf __free(kfree) = kmemdup(buf, len, GFP_KERNEL);
+	int ret;
+
 	if (!dmabuf)
 		return -ENOMEM;
 
 	guard(mutex)(&ally->intf_mutex);
 
-	return hid_hw_output_report(hdev, dmabuf, len);
+	ret = hid_hw_output_report(hdev, dmabuf, len);
+	if (ret == -ENOSYS)
+		ret = hid_hw_raw_request(hdev, buf[0], dmabuf, len,
+					 HID_OUTPUT_REPORT, HID_REQ_SET_REPORT);
+
+	return ret;
 }
 
 static int ally_x_send_ff_off(struct ally_handheld *ally, struct hid_device *hdev)
