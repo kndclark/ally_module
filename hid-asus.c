@@ -4821,7 +4821,7 @@ static bool hid_asus_ally_raw_event(struct hid_device *hdev, struct ally_handhel
 		handled = ally_x_raw_event(x_input, x_hdev, report, data, size);
 		input_put_device(x_input);
 		if (handled)
-			return false; /* Allow hidraw5 to receive raw reports for capture */
+			return true;
 		break;
 	case HID_ALLY_INTF_CFG_IN:
 		if (handle_ally_event(hdev, ally, data, size))
@@ -6048,9 +6048,9 @@ static int asus_usb_rgb_apply_brightness(struct asus_usb_rgb_zone *zone)
 		level = ASUS_USB_RGB_HW_LEVEL_MAX;
 	else if (!state->enabled || !state->brightness)
 		level = 0;
-	else if (state->brightness <= 18)
+	else if (state->brightness <= 33)
 		level = 1;
-	else if (state->brightness <= 52)
+	else if (state->brightness <= 66)
 		level = 2;
 	else
 		level = ASUS_USB_RGB_HW_LEVEL_MAX;
