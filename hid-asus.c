@@ -6057,7 +6057,9 @@ static int asus_usb_rgb_apply_brightness(struct asus_usb_rgb_zone *zone)
 	feat_buf[4] = level;
 
 	scoped_guard(mutex, &rgb->io_mutex) {
+		hid_hw_power(rgb->hdev, PM_HINT_FULLON);
 		ret = hid_hw_output_report(rgb->hdev, out_buf, sizeof(out_buf));
+		hid_hw_power(rgb->hdev, PM_HINT_NORMAL);
 		if (ret >= 0)
 			ret = ally_dev_set_report(rgb->hdev, feat_buf, sizeof(feat_buf));
 	}
