@@ -521,6 +521,7 @@ struct asus_usb_rgb_hw_desc {
 };
 
 struct asus_usb_rgb_dev;
+struct ally_xbox_led;
 
 struct asus_usb_rgb_zone {
 	struct asus_usb_rgb_dev *parent;
@@ -556,6 +557,7 @@ struct asus_drvdata {
 	unsigned int kbd_backlight_brightness;
 	struct ally_handheld *rog_ally;
 	struct asus_usb_rgb_dev *usb_rgb_dev;
+	struct ally_xbox_led *xbox_led;
 	const struct asus_touchpad_info *tp;
 	struct power_supply *battery;
 	struct power_supply_desc battery_desc;
@@ -6705,6 +6707,248 @@ static void asus_usb_rgb_resume(struct asus_usb_rgb_dev *rgb)
 	}
 }
 
+/*
+ * ROG Xbox Ally X (RC74XA) Guide Button LED control
+ */
+#define ALLY_XBOX_LED_CMD_SUPPORT 0x1B
+#define ALLY_XBOX_LED_CMD_BRIGHTNESS 0x20
+#define ALLY_XBOX_LED_CMD_EFFECT 0x21
+
+struct ally_xbox_led {
+	struct hid_device *hdev;
+	struct led_classdev cdev;
+	struct mutex lock;
+	u8 brightness;
+	u8 effect;
+	u8 speed;
+};
+
+static int ally_xbox_led_apply(struct ally_xbox_led *led)
+{
+	u8 b_buf[ROG_ALLY_REPORT_SIZE] = { 0 };
+	u8 e_buf[ROG_ALLY_REPORT_SIZE] = { 0 };
+	int ret;
+
+	guard(mutex)(&led->lock);
+
+	/* Set Brightness: 5A D1 20 01 <level> */
+	b_buf[0] = HID_ALLY_SET_REPORT_ID;
+	b_buf[1] = HID_ALLY_FEATURE_CODE_PAGE;
+	b_buf[2] = ALLY_XBOX_LED_CMD_BRIGHTNESS;
+	b_buf[3] = 0x01;
+	b_buf[4] = led->brightness;
+
+	ret = ally_dev_set_report(led->hdev, b_buf, sizeof(b_buf));
+	if (ret < 0)
+		return ret;
+
+	if (led->brightness == 0)
+		return 0;
+
+	/* Set Effect: 5A D1 21 02 <effect> <speed> */
+	e_buf[0] = HID_ALLY_SET_REPORT_ID;
+	e_buf[1] = HID_ALLY_FEATURE_CODE_PAGE;
+	e_buf[2] = ALLY_XBOX_LED_CMD_EFFECT;
+	e_buf[3] = 0x02;
+	e_buf[4] = led->effect;
+	e_buf[5] = led->speed;
+
+	return ally_dev_set_report(led->hdev, e_buf, sizeof(e_buf));
+}
+
+static int ally_xbox_led_set_blocking(struct led_classdev *cdev,
+				      enum led_brightness brightness)
+{
+	struct ally_xbox_led *led = container_of(cdev, struct ally_xbox_led, cdev);
+
+	if (brightness > 3)
+		brightness = 3;
+
+	led->brightness = (u8)brightness;
+	return ally_xbox_led_apply(led);
+}
+
+static ssize_t effect_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+	struct ally_xbox_led *led = container_of(cdev, struct ally_xbox_led, cdev);
+	const char *name;
+
+	switch (led->effect) {
+	case 0x00: name = "static"; break;
+	case 0x01: name = "breathing"; break;
+	case 0x0A: name = "strobing"; break;
+	default:   name = "unknown"; break;
+	}
+
+	return sysfs_emit(buf, "%s\n", name);
+}
+
+static ssize_t effect_store(struct device *dev, struct device_attribute *attr,
+			    const char *buf, size_t count)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+	struct ally_xbox_led *led = container_of(cdev, struct ally_xbox_led, cdev);
+	u8 eff;
+	int ret;
+
+	if (sysfs_streq(buf, "static") || sysfs_streq(buf, "0"))
+		eff = 0x00;
+	else if (sysfs_streq(buf, "breathing") || sysfs_streq(buf, "breathe") || sysfs_streq(buf, "1"))
+		eff = 0x01;
+	else if (sysfs_streq(buf, "strobing") || sysfs_streq(buf, "strobe") || sysfs_streq(buf, "10"))
+		eff = 0x0A;
+	else
+		return -EINVAL;
+
+	led->effect = eff;
+	ret = ally_xbox_led_apply(led);
+	if (ret < 0)
+		return ret;
+
+	return count;
+}
+static DEVICE_ATTR_RW(effect);
+
+static ssize_t available_effects_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "static breathing strobing\n");
+}
+static DEVICE_ATTR_RO(available_effects);
+
+static ssize_t speed_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+	struct ally_xbox_led *led = container_of(cdev, struct ally_xbox_led, cdev);
+	const char *name;
+
+	switch (led->speed) {
+	case 0x04: name = "slow"; break;
+	case 0x08: name = "normal"; break;
+	case 0x0D: name = "fast"; break;
+	default:   name = "normal"; break;
+	}
+
+	return sysfs_emit(buf, "%s\n", name);
+}
+
+static ssize_t speed_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+	struct ally_xbox_led *led = container_of(cdev, struct ally_xbox_led, cdev);
+	u8 spd;
+	int ret;
+
+	if (sysfs_streq(buf, "slow") || sysfs_streq(buf, "4"))
+		spd = 0x04;
+	else if (sysfs_streq(buf, "normal") || sysfs_streq(buf, "8"))
+		spd = 0x08;
+	else if (sysfs_streq(buf, "fast") || sysfs_streq(buf, "13"))
+		spd = 0x0D;
+	else
+		return -EINVAL;
+
+	led->speed = spd;
+	ret = ally_xbox_led_apply(led);
+	if (ret < 0)
+		return ret;
+
+	return count;
+}
+static DEVICE_ATTR_RW(speed);
+
+static ssize_t available_speeds_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "slow normal fast\n");
+}
+static DEVICE_ATTR_RO(available_speeds);
+
+static struct attribute *ally_xbox_led_attrs[] = {
+	&dev_attr_effect.attr,
+	&dev_attr_available_effects.attr,
+	&dev_attr_speed.attr,
+	&dev_attr_available_speeds.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(ally_xbox_led);
+
+static bool ally_check_xbox_led_support(struct hid_device *hdev)
+{
+	u8 buf[ROG_ALLY_REPORT_SIZE] = { 0 };
+	int ret;
+
+	buf[0] = HID_ALLY_SET_REPORT_ID;
+	buf[1] = HID_ALLY_FEATURE_CODE_PAGE;
+	buf[2] = ALLY_XBOX_LED_CMD_SUPPORT;
+	buf[3] = 0x03;
+
+	ret = ally_dev_set_report(hdev, buf, sizeof(buf));
+	if (ret < 0)
+		return false;
+
+	memset(buf, 0, sizeof(buf));
+	buf[0] = HID_ALLY_SET_REPORT_ID;
+	ret = ally_dev_get_report(hdev, buf, sizeof(buf));
+	if (ret < 0)
+		return false;
+
+	return (buf[1] == HID_ALLY_FEATURE_CODE_PAGE &&
+		buf[2] == ALLY_XBOX_LED_CMD_SUPPORT &&
+		(buf[5] & 0x08));
+}
+
+static struct ally_xbox_led *ally_xbox_led_create(struct hid_device *hdev)
+{
+	struct ally_xbox_led *led;
+	int ret;
+
+	if (!ally_check_xbox_led_support(hdev))
+		return NULL;
+
+	led = devm_kzalloc(&hdev->dev, sizeof(*led), GFP_KERNEL);
+	if (!led)
+		return ERR_PTR(-ENOMEM);
+
+	led->hdev = hdev;
+	mutex_init(&led->lock);
+	led->brightness = 2; /* Default medium */
+	led->effect = 0x00;  /* Default static */
+	led->speed = 0x08;   /* Default normal */
+
+	led->cdev.name = "ally:white:xbox_logo";
+	led->cdev.max_brightness = 3;
+	led->cdev.brightness = led->brightness;
+	led->cdev.brightness_set_blocking = ally_xbox_led_set_blocking;
+	led->cdev.groups = ally_xbox_led_groups;
+
+	ret = devm_led_classdev_register(&hdev->dev, &led->cdev);
+	if (ret) {
+		hid_err(hdev, "Failed to register Xbox logo LED: %d\n", ret);
+		return ERR_PTR(ret);
+	}
+
+	ally_xbox_led_apply(led);
+	hid_info(hdev, "Registered Xbox logo LED control\n");
+
+	return led;
+}
+
+static void ally_xbox_led_remove(struct ally_xbox_led *led)
+{
+	if (!led)
+		return;
+
+	led->brightness = 0;
+	ally_xbox_led_apply(led);
+}
+
+static void ally_xbox_led_resume(struct ally_xbox_led *led)
+{
+	if (led)
+		ally_xbox_led_apply(led);
+}
+
 
 static void asus_kbd_backlight_set(struct asus_hid_listener *listener, int brightness)
 {
@@ -7375,6 +7619,7 @@ static int __maybe_unused asus_resume(struct hid_device *hdev)
 	}
 
 	asus_usb_rgb_resume(drvdata->usb_rgb_dev);
+	ally_xbox_led_resume(drvdata->xbox_led);
 
 	return 0;
 }
@@ -7399,6 +7644,7 @@ static int __maybe_unused asus_reset_resume(struct hid_device *hdev)
 	}
 
 	asus_usb_rgb_resume(drvdata->usb_rgb_dev);
+	ally_xbox_led_resume(drvdata->xbox_led);
 
 	return 0;
 }
@@ -7547,6 +7793,15 @@ static int asus_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		}
 	}
 
+	if (!drvdata->xbox_led && is_vendor && (drvdata->quirks & QUIRK_ROG_ALLY_XPAD)) {
+		drvdata->xbox_led = ally_xbox_led_create(hdev);
+		if (IS_ERR(drvdata->xbox_led)) {
+			hid_warn(hdev, "Failed to create Xbox logo LED: %ld\n",
+				 PTR_ERR(drvdata->xbox_led));
+			drvdata->xbox_led = NULL;
+		}
+	}
+
 	/*
 	 * For ROG keyboards, skip rename for consistency and ->input check as
 	 * some devices do not have inputs.
@@ -7583,6 +7838,11 @@ err_stop_hw:
 		drvdata->usb_rgb_dev = NULL;
 	}
 
+	if (drvdata->xbox_led) {
+		ally_xbox_led_remove(drvdata->xbox_led);
+		drvdata->xbox_led = NULL;
+	}
+
 	if (drvdata->quirks & QUIRK_ROG_ALLY_XPAD)
 		hid_asus_ally_remove(hdev, drvdata->rog_ally);
 
@@ -7594,6 +7854,11 @@ err_stop_hw:
 static void asus_remove(struct hid_device *hdev)
 {
 	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
+
+	if (drvdata->xbox_led) {
+		ally_xbox_led_remove(drvdata->xbox_led);
+		drvdata->xbox_led = NULL;
+	}
 
 	if (drvdata->usb_rgb_dev) {
 		asus_usb_rgb_remove(drvdata->usb_rgb_dev);
