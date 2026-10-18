@@ -956,6 +956,9 @@ static bool handle_ally_event(struct hid_device *hdev, struct ally_handheld *all
 		case 0x38:
 			keycode = KEY_F19;
 			break;
+		case 0xA0:
+			keycode = KEY_RECORD;
+			break;
 		case 0xA6:
 			keycode = KEY_F16;
 			break;
@@ -966,6 +969,7 @@ static bool handle_ally_event(struct hid_device *hdev, struct ally_handheld *all
 			keycode = KEY_F18;
 			break;
 		default:
+			hid_info(hdev, "X20 VENDOR UNMAPPED: %*ph\n", size, data);
 			return false;
 		}
 
@@ -4473,6 +4477,16 @@ static bool ally_x_raw_event(struct input_dev *input, struct hid_device *hdev,
 	input_report_abs(input, ABS_Z, z);
 	input_report_abs(input, ABS_RZ, rz);
 
+	{
+		static u8 last_btns[3];
+		if (memcmp(last_btns, in_report->buttons, sizeof(last_btns)) != 0) {
+			memcpy(last_btns, in_report->buttons, sizeof(last_btns));
+			hid_info(hdev, "X20 BTNS: %02x %02x %02x (raw 0x0B: %*ph)\n",
+				 in_report->buttons[0], in_report->buttons[1], in_report->buttons[2],
+				 size, data);
+		}
+	}
+
 	byte = in_report->buttons[0];
 	input_report_key(input, BTN_A, byte & BIT(0));
 	input_report_key(input, BTN_B, byte & BIT(1));
@@ -4807,7 +4821,7 @@ static bool hid_asus_ally_raw_event(struct hid_device *hdev, struct ally_handhel
 		handled = ally_x_raw_event(x_input, x_hdev, report, data, size);
 		input_put_device(x_input);
 		if (handled)
-			return true;
+			return false; /* Allow hidraw5 to receive raw reports for capture */
 		break;
 	case HID_ALLY_INTF_CFG_IN:
 		if (handle_ally_event(hdev, ally, data, size))
@@ -6034,9 +6048,9 @@ static int asus_usb_rgb_apply_brightness(struct asus_usb_rgb_zone *zone)
 		level = ASUS_USB_RGB_HW_LEVEL_MAX;
 	else if (!state->enabled || !state->brightness)
 		level = 0;
-	else if (state->brightness <= 33)
+	else if (state->brightness <= 18)
 		level = 1;
-	else if (state->brightness <= 66)
+	else if (state->brightness <= 52)
 		level = 2;
 	else
 		level = ASUS_USB_RGB_HW_LEVEL_MAX;
@@ -7214,6 +7228,7 @@ static int asus_input_mapping(struct hid_device *hdev,
 		case 0xa6: asus_map_key_clear(KEY_F16);		break; /* ROG Ally QAM button */
 		case 0xa7: asus_map_key_clear(KEY_F17);		break; /* ROG Ally ROG long-press */
 		case 0xa8: asus_map_key_clear(KEY_F18);		break; /* ROG Ally ROG long-press-release */
+		case 0xa0: asus_map_key_clear(KEY_RECORD);	break; /* ROG Xbox Ally X Share button */
 
 		default:
 			/* ASUS lazily declares 256 usages, ignore the rest,
