@@ -6875,27 +6875,43 @@ ATTRIBUTE_GROUPS(ally_xbox_led);
 
 static bool ally_check_xbox_led_support(struct hid_device *hdev)
 {
-	u8 buf[ROG_ALLY_REPORT_SIZE] = { 0 };
+	u8 *set_buf __free(kfree) = kzalloc(ROG_ALLY_REPORT_SIZE, GFP_KERNEL);
+	u8 *get_buf __free(kfree) = kzalloc(ROG_ALLY_REPORT_SIZE, GFP_KERNEL);
 	int ret;
 
-	buf[0] = HID_ALLY_SET_REPORT_ID;
-	buf[1] = HID_ALLY_FEATURE_CODE_PAGE;
-	buf[2] = ALLY_XBOX_LED_CMD_SUPPORT;
-	buf[3] = 0x03;
-
-	ret = ally_dev_set_report(hdev, buf, sizeof(buf));
-	if (ret < 0)
+	if (!set_buf || !get_buf)
 		return false;
 
-	memset(buf, 0, sizeof(buf));
-	buf[0] = HID_ALLY_SET_REPORT_ID;
-	ret = ally_dev_get_report(hdev, buf, sizeof(buf));
-	if (ret < 0)
-		return false;
+	set_buf[0] = HID_ALLY_SET_REPORT_ID;
+	set_buf[1] = HID_ALLY_FEATURE_CODE_PAGE;
+	set_buf[2] = ALLY_XBOX_LED_CMD_SUPPORT;
+	set_buf[3] = 0x03;
 
-	return (buf[1] == HID_ALLY_FEATURE_CODE_PAGE &&
-		buf[2] == ALLY_XBOX_LED_CMD_SUPPORT &&
-		(buf[5] & 0x08));
+	ret = hid_hw_raw_request(hdev, HID_ALLY_SET_REPORT_ID, set_buf,
+				 ROG_ALLY_REPORT_SIZE, HID_FEATURE_REPORT,
+				 HID_REQ_SET_REPORT);
+	if (ret < 0) {
+		hid_warn(hdev, "Xbox LED support query SET_REPORT failed: %d\n", ret);
+		return false;
+	}
+
+	usleep_range(5000, 10000);
+
+	get_buf[0] = HID_ALLY_SET_REPORT_ID;
+	ret = hid_hw_raw_request(hdev, HID_ALLY_SET_REPORT_ID, get_buf,
+				 ROG_ALLY_REPORT_SIZE, HID_FEATURE_REPORT,
+				 HID_REQ_GET_REPORT);
+	if (ret < 0) {
+		hid_warn(hdev, "Xbox LED support query GET_REPORT failed: %d\n", ret);
+		return false;
+	}
+
+	hid_info(hdev, "Xbox LED support query returned %d, resp: %*ph\n",
+		 ret, 8, get_buf);
+
+	return (get_buf[1] == HID_ALLY_FEATURE_CODE_PAGE &&
+		get_buf[2] == ALLY_XBOX_LED_CMD_SUPPORT &&
+		(get_buf[5] & 0x08));
 }
 
 static struct ally_xbox_led *ally_xbox_led_create(struct hid_device *hdev)
