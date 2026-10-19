@@ -694,25 +694,49 @@ static const struct {
 	{ 0x00, 0x10, ASUS_USB_RGB_EFFECT_FLASH },
 };
 
+/* Shared hardware framing for the ROG Ally MCU joystick ring LED protocol */
+#define ASUS_USB_RGB_ALLY_BASE \
+	.zones = { \
+		ASUS_AURA_ZONE_JOYSTICK_RING, \
+	}, \
+	.zone_count = 1, \
+	.effect_report_id = FEATURE_KBD_REPORT_ID, \
+	.brightness_report_id = FEATURE_KBD_LED_REPORT_ID1, \
+	.config_cmd = ASUS_USB_RGB_CMD_CONFIG, \
+	.set_cmd = ASUS_USB_RGB_CMD_SET, \
+	.apply_cmd = ASUS_USB_RGB_CMD_APPLY, \
+	.color_components = 3
+
+#define ASUS_USB_RGB_ALLY_EFFECTS \
+	(BIT(ASUS_USB_RGB_EFFECT_STATIC) | \
+	 BIT(ASUS_USB_RGB_EFFECT_BREATHING) | \
+	 BIT(ASUS_USB_RGB_EFFECT_COLOR_CYCLE) | \
+	 BIT(ASUS_USB_RGB_EFFECT_RAINBOW) | \
+	 BIT(ASUS_USB_RGB_EFFECT_STROBE))
+
 static const struct asus_usb_rgb_hw_desc asus_usb_rgb_hw_ally = {
 	.name = "rog_ally",
-	.zones = {
-		ASUS_AURA_ZONE_JOYSTICK_RING,
-	},
-	.zone_count = 1,
-	.effect_report_id = FEATURE_KBD_REPORT_ID,
-	.brightness_report_id = FEATURE_KBD_LED_REPORT_ID1,
-	.config_cmd = ASUS_USB_RGB_CMD_CONFIG,
-	.set_cmd = ASUS_USB_RGB_CMD_SET,
-	.apply_cmd = ASUS_USB_RGB_CMD_APPLY,
-	.color_components = 3,
-	.supported_effects = BIT(ASUS_USB_RGB_EFFECT_STATIC) |
-			     BIT(ASUS_USB_RGB_EFFECT_BREATHING) |
-			     BIT(ASUS_USB_RGB_EFFECT_COLOR_CYCLE) |
-			     BIT(ASUS_USB_RGB_EFFECT_RAINBOW) |
-			     BIT(ASUS_USB_RGB_EFFECT_STROBE),
+	ASUS_USB_RGB_ALLY_BASE,
+	.supported_effects = ASUS_USB_RGB_ALLY_EFFECTS,
 };
 
+static const struct asus_usb_rgb_hw_desc asus_usb_rgb_hw_ally_x20 = {
+	.name = "rog_xbox_ally_x",
+	ASUS_USB_RGB_ALLY_BASE,
+	.supported_effects = ASUS_USB_RGB_ALLY_EFFECTS |
+			     BIT(ASUS_USB_RGB_EFFECT_REACTIVE),
+};
+
+static const struct dmi_system_id ally_rgb_dmi_matches[] = {
+	{
+		.ident = "ASUS ROG Xbox Ally X (RC74XA)",
+		.matches = {
+			DMI_EXACT_MATCH(DMI_BOARD_NAME, "RC74XA"),
+		},
+		.driver_data = (void *)&asus_usb_rgb_hw_ally_x20,
+	},
+	{ }
+};
 
 struct asus_usb_rgb_hw_match {
 	u16 product_id;
@@ -5756,7 +5780,12 @@ static bool asus_usb_rgb_can_initialize(const struct asus_drvdata *drvdata,
 static const struct asus_usb_rgb_hw_desc *asus_usb_rgb_match_hw(struct hid_device *hdev)
 {
 	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
+	const struct dmi_system_id *dmi;
 	int i;
+
+	dmi = dmi_first_match(ally_rgb_dmi_matches);
+	if (dmi && dmi->driver_data)
+		return dmi->driver_data;
 
 	for (i = 0; i < ARRAY_SIZE(asus_usb_rgb_hw_matches); i++) {
 		if (asus_usb_rgb_hw_matches[i].product_id == hdev->product)
@@ -6656,14 +6685,8 @@ static struct asus_usb_rgb_dev *asus_usb_rgb_create(struct hid_device *hdev)
 	}
 
 	if (!rgb->caps.valid && desc->supported_effects) {
-		unsigned long effects = desc->supported_effects;
-
-		if (dmi_match(DMI_BOARD_NAME, "RC74XA") ||
-		    dmi_match(DMI_PRODUCT_NAME, "RC74XA"))
-			effects |= BIT(ASUS_USB_RGB_EFFECT_REACTIVE);
-
 		for (i = 0; i < ASUS_USB_RGB_EFFECT_MAX; i++) {
-			if (effects & BIT(i))
+			if (desc->supported_effects & BIT(i))
 				set_bit(i, rgb->caps.effects);
 		}
 		rgb->caps.valid = true;
