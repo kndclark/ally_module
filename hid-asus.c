@@ -710,6 +710,25 @@ static const struct asus_usb_rgb_hw_desc asus_usb_rgb_hw_ally = {
 			     BIT(ASUS_USB_RGB_EFFECT_BREATHING) |
 			     BIT(ASUS_USB_RGB_EFFECT_COLOR_CYCLE) |
 			     BIT(ASUS_USB_RGB_EFFECT_RAINBOW) |
+			     BIT(ASUS_USB_RGB_EFFECT_STROBE),
+};
+
+static const struct asus_usb_rgb_hw_desc asus_usb_rgb_hw_ally_x20 = {
+	.name = "rog_xbox_ally_x",
+	.zones = {
+		ASUS_AURA_ZONE_JOYSTICK_RING,
+	},
+	.zone_count = 1,
+	.effect_report_id = FEATURE_KBD_REPORT_ID,
+	.brightness_report_id = FEATURE_KBD_LED_REPORT_ID1,
+	.config_cmd = ASUS_USB_RGB_CMD_CONFIG,
+	.set_cmd = ASUS_USB_RGB_CMD_SET,
+	.apply_cmd = ASUS_USB_RGB_CMD_APPLY,
+	.color_components = 3,
+	.supported_effects = BIT(ASUS_USB_RGB_EFFECT_STATIC) |
+			     BIT(ASUS_USB_RGB_EFFECT_BREATHING) |
+			     BIT(ASUS_USB_RGB_EFFECT_COLOR_CYCLE) |
+			     BIT(ASUS_USB_RGB_EFFECT_RAINBOW) |
 			     BIT(ASUS_USB_RGB_EFFECT_STROBE) |
 			     BIT(ASUS_USB_RGB_EFFECT_REACTIVE),
 };
@@ -5758,6 +5777,10 @@ static const struct asus_usb_rgb_hw_desc *asus_usb_rgb_match_hw(struct hid_devic
 	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
 	int i;
 
+	if (hdev->product == USB_DEVICE_ID_ASUSTEK_ROG_NKEY_ALLY_X &&
+	    (dmi_match(DMI_BOARD_NAME, "RC74XA") || dmi_match(DMI_PRODUCT_NAME, "RC74XA")))
+		return &asus_usb_rgb_hw_ally_x20;
+
 	for (i = 0; i < ARRAY_SIZE(asus_usb_rgb_hw_matches); i++) {
 		if (asus_usb_rgb_hw_matches[i].product_id == hdev->product)
 			return asus_usb_rgb_hw_matches[i].desc;
@@ -6937,9 +6960,17 @@ static struct ally_xbox_led *ally_xbox_led_create(struct hid_device *hdev)
 	if (!ally_check_xbox_led_support(hdev))
 		return NULL;
 
+	ret = hid_hw_open(hdev);
+	if (ret) {
+		hid_warn(hdev, "Failed to open HID device for Xbox LED: %d\n", ret);
+		return ERR_PTR(ret);
+	}
+
 	led = devm_kzalloc(&hdev->dev, sizeof(*led), GFP_KERNEL);
-	if (!led)
+	if (!led) {
+		hid_hw_close(hdev);
 		return ERR_PTR(-ENOMEM);
+	}
 
 	led->hdev = hdev;
 	mutex_init(&led->lock);
@@ -6956,6 +6987,7 @@ static struct ally_xbox_led *ally_xbox_led_create(struct hid_device *hdev)
 	ret = devm_led_classdev_register(&hdev->dev, &led->cdev);
 	if (ret) {
 		hid_err(hdev, "Failed to register Xbox logo LED: %d\n", ret);
+		hid_hw_close(hdev);
 		return ERR_PTR(ret);
 	}
 
@@ -6972,6 +7004,7 @@ static void ally_xbox_led_remove(struct ally_xbox_led *led)
 
 	led->brightness = 0;
 	ally_xbox_led_apply(led);
+	hid_hw_close(led->hdev);
 }
 
 static void ally_xbox_led_resume(struct ally_xbox_led *led)
