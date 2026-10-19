@@ -6725,25 +6725,12 @@ struct ally_xbox_led {
 
 static int ally_xbox_led_apply(struct ally_xbox_led *led)
 {
-	u8 b_buf[ROG_ALLY_REPORT_SIZE] = { 0 };
+	u8 b_buf_5a[ROG_ALLY_REPORT_SIZE] = { 0 };
+	u8 b_buf_5d[ROG_ALLY_REPORT_SIZE] = { 0 };
 	u8 e_buf[ROG_ALLY_REPORT_SIZE] = { 0 };
 	int ret;
 
 	guard(mutex)(&led->lock);
-
-	/* Set Brightness: 5A D1 20 01 <level> */
-	b_buf[0] = HID_ALLY_SET_REPORT_ID;
-	b_buf[1] = HID_ALLY_FEATURE_CODE_PAGE;
-	b_buf[2] = ALLY_XBOX_LED_CMD_BRIGHTNESS;
-	b_buf[3] = 0x01;
-	b_buf[4] = led->brightness;
-
-	ret = ally_dev_set_report(led->hdev, b_buf, sizeof(b_buf));
-	if (ret < 0)
-		return ret;
-
-	if (led->brightness == 0)
-		return 0;
 
 	/* Set Effect: 5A D1 21 02 <effect> <speed> */
 	e_buf[0] = HID_ALLY_SET_REPORT_ID;
@@ -6753,7 +6740,35 @@ static int ally_xbox_led_apply(struct ally_xbox_led *led)
 	e_buf[4] = led->effect;
 	e_buf[5] = led->speed;
 
-	return ally_dev_set_report(led->hdev, e_buf, sizeof(e_buf));
+	ret = ally_dev_set_report(led->hdev, e_buf, sizeof(e_buf));
+	if (ret < 0)
+		hid_warn(led->hdev, "Xbox LED effect SET_REPORT failed: %d\n", ret);
+
+	/* Set Brightness: 5A D1 20 01 <level> and 5D D1 20 01 <level> */
+	b_buf_5a[0] = HID_ALLY_SET_REPORT_ID;
+	b_buf_5a[1] = HID_ALLY_FEATURE_CODE_PAGE;
+	b_buf_5a[2] = ALLY_XBOX_LED_CMD_BRIGHTNESS;
+	b_buf_5a[3] = 0x01;
+	b_buf_5a[4] = led->brightness;
+
+	b_buf_5d[0] = FEATURE_KBD_LED_REPORT_ID1; /* 0x5D */
+	b_buf_5d[1] = HID_ALLY_FEATURE_CODE_PAGE;
+	b_buf_5d[2] = ALLY_XBOX_LED_CMD_BRIGHTNESS;
+	b_buf_5d[3] = 0x01;
+	b_buf_5d[4] = led->brightness;
+
+	ally_dev_set_report(led->hdev, b_buf_5a, sizeof(b_buf_5a));
+	ally_dev_set_report(led->hdev, b_buf_5d, sizeof(b_buf_5d));
+
+	/* Send to interrupt OUT ep4 matching Armoury Crate captures */
+	hid_hw_power(led->hdev, PM_HINT_FULLON);
+	ret = hid_hw_output_report(led->hdev, b_buf_5d, sizeof(b_buf_5d));
+	hid_hw_power(led->hdev, PM_HINT_NORMAL);
+
+	hid_info(led->hdev, "Applied Xbox LED: brightness=%u, effect=0x%02x, speed=0x%02x, ep4_ret=%d\n",
+		 led->brightness, led->effect, led->speed, ret);
+
+	return 0;
 }
 
 static int ally_xbox_led_set_blocking(struct led_classdev *cdev,
