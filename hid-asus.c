@@ -638,6 +638,7 @@ enum ally_command_codes {
 	CMD_SET_TRIGGER_RANGE           = 0x05,
 	CMD_SET_VIBRATION_INTENSITY     = 0x06,
 	CMD_LED_CONTROL                 = 0x08,
+	CMD_SET_LED_POWER               = 0x09,
 	CMD_CHECK_READY                 = 0x0A,
 	CMD_SET_XBOX_CONTROLLER         = 0x0B,
 	CMD_CHECK_XBOX_SUPPORT          = 0x0C,
@@ -6750,6 +6751,45 @@ struct ally_xbox_led {
 	u8 speed;
 };
 
+/*
+ * CMD_SET_LED_POWER flags: the system states in which the MCU keeps its
+ * LEDs lit. Bit assignment per asusctl (rog-aura) for the Ally family.
+ */
+#define ALLY_LED_POWER_BOOT		BIT(0)
+#define ALLY_LED_POWER_AWAKE		BIT(1)
+#define ALLY_LED_POWER_SLEEP		BIT(2)
+#define ALLY_LED_POWER_SHUTDOWN		BIT(3)
+
+/*
+ * ally_xbox_led_set_power() - Enable the Xbox logo LED in every power state
+ *
+ * The MCU gates the Xbox logo LED on its LED power-state flags, and the
+ * RC74XA firmware default leaves that zone unlit in every state after the
+ * power-on flash. Brightness and effect commands are accepted but have no
+ * visible result until the flags are set. Armoury Crate sends this once at
+ * service start, so no USB capture of its UI contains it.
+ *
+ * The four low bits follow the Ally documentation; the zone-to-bit mapping
+ * of the Xbox logo on RC74XA has not been isolated, and 0xff is the value
+ * verified to light it. Sent once per probe, not on resume: the flags are
+ * kept by the MCU and are the kind of setting the vendor tool writes only
+ * when it changes.
+ */
+static int ally_xbox_led_set_power(struct hid_device *hdev)
+{
+	u8 buf[ROG_ALLY_REPORT_SIZE] = {
+		HID_ALLY_SET_REPORT_ID, HID_ALLY_FEATURE_CODE_PAGE,
+		CMD_SET_LED_POWER, 0x01, 0xff,
+	};
+	int ret;
+
+	ret = ally_dev_set_report(hdev, buf, sizeof(buf));
+	if (ret < 0)
+		hid_warn(hdev, "Failed to set Xbox LED power state: %d\n", ret);
+
+	return ret;
+}
+
 static int ally_xbox_led_apply(struct ally_xbox_led *led)
 {
 	u8 b_buf_5a[ROG_ALLY_REPORT_SIZE] = { 0 };
@@ -6995,6 +7035,7 @@ static struct ally_xbox_led *ally_xbox_led_create(struct hid_device *hdev)
 		return ERR_PTR(ret);
 	}
 
+	ally_xbox_led_set_power(hdev);
 	ally_xbox_led_apply(led);
 
 	return led;
