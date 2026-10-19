@@ -713,25 +713,6 @@ static const struct asus_usb_rgb_hw_desc asus_usb_rgb_hw_ally = {
 			     BIT(ASUS_USB_RGB_EFFECT_STROBE),
 };
 
-static const struct asus_usb_rgb_hw_desc asus_usb_rgb_hw_ally_x20 = {
-	.name = "rog_xbox_ally_x",
-	.zones = {
-		ASUS_AURA_ZONE_JOYSTICK_RING,
-	},
-	.zone_count = 1,
-	.effect_report_id = FEATURE_KBD_REPORT_ID,
-	.brightness_report_id = FEATURE_KBD_LED_REPORT_ID1,
-	.config_cmd = ASUS_USB_RGB_CMD_CONFIG,
-	.set_cmd = ASUS_USB_RGB_CMD_SET,
-	.apply_cmd = ASUS_USB_RGB_CMD_APPLY,
-	.color_components = 3,
-	.supported_effects = BIT(ASUS_USB_RGB_EFFECT_STATIC) |
-			     BIT(ASUS_USB_RGB_EFFECT_BREATHING) |
-			     BIT(ASUS_USB_RGB_EFFECT_COLOR_CYCLE) |
-			     BIT(ASUS_USB_RGB_EFFECT_RAINBOW) |
-			     BIT(ASUS_USB_RGB_EFFECT_STROBE) |
-			     BIT(ASUS_USB_RGB_EFFECT_REACTIVE),
-};
 
 struct asus_usb_rgb_hw_match {
 	u16 product_id;
@@ -5777,10 +5758,6 @@ static const struct asus_usb_rgb_hw_desc *asus_usb_rgb_match_hw(struct hid_devic
 	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
 	int i;
 
-	if (hdev->product == USB_DEVICE_ID_ASUSTEK_ROG_NKEY_ALLY_X &&
-	    (dmi_match(DMI_BOARD_NAME, "RC74XA") || dmi_match(DMI_PRODUCT_NAME, "RC74XA")))
-		return &asus_usb_rgb_hw_ally_x20;
-
 	for (i = 0; i < ARRAY_SIZE(asus_usb_rgb_hw_matches); i++) {
 		if (asus_usb_rgb_hw_matches[i].product_id == hdev->product)
 			return asus_usb_rgb_hw_matches[i].desc;
@@ -5941,13 +5918,9 @@ static int asus_aura_query_status(struct hid_device *hdev, struct asus_aura_caps
 static bool asus_usb_rgb_effect_supported(struct asus_usb_rgb_dev *rgb,
 					  enum asus_usb_rgb_effect effect)
 {
-	if (!rgb->caps.valid) {
-		if (rgb->desc->supported_effects)
-			return effect < ASUS_USB_RGB_EFFECT_MAX &&
-			       rgb->desc->supported_effects & BIT(effect);
+	if (!rgb->caps.valid)
 		return effect < ASUS_USB_RGB_EFFECT_MAX &&
 		       asus_usb_rgb_effect_strings[effect];
-	}
 
 	return test_bit(effect, rgb->caps.effects);
 }
@@ -6682,6 +6655,20 @@ static struct asus_usb_rgb_dev *asus_usb_rgb_create(struct hid_device *hdev)
 		hid_hw_close(hdev);
 	}
 
+	if (!rgb->caps.valid && desc->supported_effects) {
+		unsigned long effects = desc->supported_effects;
+
+		if (dmi_match(DMI_BOARD_NAME, "RC74XA") ||
+		    dmi_match(DMI_PRODUCT_NAME, "RC74XA"))
+			effects |= BIT(ASUS_USB_RGB_EFFECT_REACTIVE);
+
+		for (i = 0; i < ASUS_USB_RGB_EFFECT_MAX; i++) {
+			if (effects & BIT(i))
+				set_bit(i, rgb->caps.effects);
+		}
+		rgb->caps.valid = true;
+	}
+
 	for (i = 0; i < desc->zone_count; i++) {
 		ret = asus_usb_rgb_register_zone(rgb, i);
 		if (ret)
@@ -6752,6 +6739,7 @@ static int ally_xbox_led_apply(struct ally_xbox_led *led)
 	u8 b_buf_5d[ROG_ALLY_REPORT_SIZE] = { 0 };
 	u8 e_buf[ROG_ALLY_REPORT_SIZE] = { 0 };
 	int ret;
+	int ret_eff, ret_5a, ret_5d;
 
 	guard(mutex)(&led->lock);
 
@@ -6763,9 +6751,9 @@ static int ally_xbox_led_apply(struct ally_xbox_led *led)
 	e_buf[4] = led->effect;
 	e_buf[5] = led->speed;
 
-	ret = ally_dev_set_report(led->hdev, e_buf, sizeof(e_buf));
-	if (ret < 0)
-		hid_warn(led->hdev, "Xbox LED effect SET_REPORT failed: %d\n", ret);
+	ret_eff = ally_dev_set_report(led->hdev, e_buf, sizeof(e_buf));
+	if (ret_eff < 0)
+		hid_warn(led->hdev, "Xbox LED effect SET_REPORT failed: %d\n", ret_eff);
 
 	/* Set Brightness: 5A D1 20 01 <level> and 5D D1 20 01 <level> */
 	b_buf_5a[0] = HID_ALLY_SET_REPORT_ID;
@@ -6780,16 +6768,16 @@ static int ally_xbox_led_apply(struct ally_xbox_led *led)
 	b_buf_5d[3] = 0x01;
 	b_buf_5d[4] = led->brightness;
 
-	ally_dev_set_report(led->hdev, b_buf_5a, sizeof(b_buf_5a));
-	ally_dev_set_report(led->hdev, b_buf_5d, sizeof(b_buf_5d));
+	ret_5a = ally_dev_set_report(led->hdev, b_buf_5a, sizeof(b_buf_5a));
+	ret_5d = ally_dev_set_report(led->hdev, b_buf_5d, sizeof(b_buf_5d));
 
 	/* Send to interrupt OUT ep4 matching Armoury Crate captures */
 	hid_hw_power(led->hdev, PM_HINT_FULLON);
 	ret = hid_hw_output_report(led->hdev, b_buf_5d, sizeof(b_buf_5d));
 	hid_hw_power(led->hdev, PM_HINT_NORMAL);
 
-	hid_info(led->hdev, "Applied Xbox LED: brightness=%u, effect=0x%02x, speed=0x%02x, ep4_ret=%d\n",
-		 led->brightness, led->effect, led->speed, ret);
+	hid_info(led->hdev, "Applied Xbox LED: brightness=%u, effect=0x%02x, speed=0x%02x, set5a=%d, set5d=%d, ep4_ret=%d\n",
+		 led->brightness, led->effect, led->speed, ret_5a, ret_5d, ret);
 
 	return 0;
 }
