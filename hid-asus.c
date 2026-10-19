@@ -558,6 +558,7 @@ struct asus_drvdata {
 	struct ally_handheld *rog_ally;
 	struct asus_usb_rgb_dev *usb_rgb_dev;
 	struct ally_xbox_led *xbox_led;
+	bool has_xbox_features;
 	const struct asus_touchpad_info *tp;
 	struct power_supply *battery;
 	struct power_supply_desc battery_desc;
@@ -651,6 +652,9 @@ enum ally_command_codes {
 	CMD_CHECK_GYRO_TO_JOYSTICK      = 0x16,
 	CMD_CHECK_ANTI_DEADZONE         = 0x17,
 	CMD_SET_ANTI_DEADZONE           = 0x18,
+	CMD_CHECK_XBOX_LED_SUPPORT      = 0x1B,
+	CMD_SET_XBOX_LED_BRIGHTNESS     = 0x20,
+	CMD_SET_XBOX_LED_EFFECT         = 0x21,
 };
 
 static const char *const asus_usb_rgb_effect_strings[ASUS_USB_RGB_EFFECT_MAX] = {
@@ -694,48 +698,23 @@ static const struct {
 	{ 0x00, 0x10, ASUS_USB_RGB_EFFECT_FLASH },
 };
 
-/* Shared hardware framing for the ROG Ally MCU joystick ring LED protocol */
-#define ASUS_USB_RGB_ALLY_BASE \
-	.zones = { \
-		ASUS_AURA_ZONE_JOYSTICK_RING, \
-	}, \
-	.zone_count = 1, \
-	.effect_report_id = FEATURE_KBD_REPORT_ID, \
-	.brightness_report_id = FEATURE_KBD_LED_REPORT_ID1, \
-	.config_cmd = ASUS_USB_RGB_CMD_CONFIG, \
-	.set_cmd = ASUS_USB_RGB_CMD_SET, \
-	.apply_cmd = ASUS_USB_RGB_CMD_APPLY, \
-	.color_components = 3
-
-#define ASUS_USB_RGB_ALLY_EFFECTS \
-	(BIT(ASUS_USB_RGB_EFFECT_STATIC) | \
-	 BIT(ASUS_USB_RGB_EFFECT_BREATHING) | \
-	 BIT(ASUS_USB_RGB_EFFECT_COLOR_CYCLE) | \
-	 BIT(ASUS_USB_RGB_EFFECT_RAINBOW) | \
-	 BIT(ASUS_USB_RGB_EFFECT_STROBE))
-
 static const struct asus_usb_rgb_hw_desc asus_usb_rgb_hw_ally = {
 	.name = "rog_ally",
-	ASUS_USB_RGB_ALLY_BASE,
-	.supported_effects = ASUS_USB_RGB_ALLY_EFFECTS,
-};
-
-static const struct asus_usb_rgb_hw_desc asus_usb_rgb_hw_ally_x20 = {
-	.name = "rog_xbox_ally_x",
-	ASUS_USB_RGB_ALLY_BASE,
-	.supported_effects = ASUS_USB_RGB_ALLY_EFFECTS |
-			     BIT(ASUS_USB_RGB_EFFECT_REACTIVE),
-};
-
-static const struct dmi_system_id ally_rgb_dmi_matches[] = {
-	{
-		.ident = "ASUS ROG Xbox Ally X (RC74XA)",
-		.matches = {
-			DMI_EXACT_MATCH(DMI_BOARD_NAME, "RC74XA"),
-		},
-		.driver_data = (void *)&asus_usb_rgb_hw_ally_x20,
+	.zones = {
+		ASUS_AURA_ZONE_JOYSTICK_RING,
 	},
-	{ }
+	.zone_count = 1,
+	.effect_report_id = FEATURE_KBD_REPORT_ID,
+	.brightness_report_id = FEATURE_KBD_LED_REPORT_ID1,
+	.config_cmd = ASUS_USB_RGB_CMD_CONFIG,
+	.set_cmd = ASUS_USB_RGB_CMD_SET,
+	.apply_cmd = ASUS_USB_RGB_CMD_APPLY,
+	.color_components = 3,
+	.supported_effects = BIT(ASUS_USB_RGB_EFFECT_STATIC) |
+			     BIT(ASUS_USB_RGB_EFFECT_BREATHING) |
+			     BIT(ASUS_USB_RGB_EFFECT_COLOR_CYCLE) |
+			     BIT(ASUS_USB_RGB_EFFECT_RAINBOW) |
+			     BIT(ASUS_USB_RGB_EFFECT_STROBE),
 };
 
 struct asus_usb_rgb_hw_match {
@@ -5780,12 +5759,7 @@ static bool asus_usb_rgb_can_initialize(const struct asus_drvdata *drvdata,
 static const struct asus_usb_rgb_hw_desc *asus_usb_rgb_match_hw(struct hid_device *hdev)
 {
 	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
-	const struct dmi_system_id *dmi;
 	int i;
-
-	dmi = dmi_first_match(ally_rgb_dmi_matches);
-	if (dmi && dmi->driver_data)
-		return dmi->driver_data;
 
 	for (i = 0; i < ARRAY_SIZE(asus_usb_rgb_hw_matches); i++) {
 		if (asus_usb_rgb_hw_matches[i].product_id == hdev->product)
@@ -5904,6 +5878,9 @@ static int asus_aura_query_caps(struct hid_device *hdev, struct asus_aura_caps *
 		caps->mode_mask_low = resp[20];
 		caps->mode_mask_high = resp[21];
 		asus_aura_decode_effect_mask(caps);
+		/* MCU runmode capability byte 19 (0x13) non-0xFF indicates Reactive support */
+		if (resp[19] != 0xff)
+			set_bit(ASUS_USB_RGB_EFFECT_REACTIVE, caps->effects);
 
 		if (!test_bit(ASUS_USB_RGB_EFFECT_STATIC, caps->effects)) {
 			bitmap_zero(caps->effects, ASUS_USB_RGB_EFFECT_MAX);
@@ -6640,8 +6617,11 @@ static void asus_usb_rgb_resume_work_fn(struct work_struct *work)
 		asus_usb_rgb_zone_queue_update(&rgb->zones[i], true);
 }
 
+static bool ally_check_xbox_led_support(struct hid_device *hdev);
+
 static struct asus_usb_rgb_dev *asus_usb_rgb_create(struct hid_device *hdev)
 {
+	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
 	struct asus_usb_rgb_dev *rgb;
 	const struct asus_usb_rgb_hw_desc *desc;
 	int i;
@@ -6689,6 +6669,8 @@ static struct asus_usb_rgb_dev *asus_usb_rgb_create(struct hid_device *hdev)
 			if (desc->supported_effects & BIT(i))
 				set_bit(i, rgb->caps.effects);
 		}
+		if (drvdata && drvdata->has_xbox_features)
+			set_bit(ASUS_USB_RGB_EFFECT_REACTIVE, rgb->caps.effects);
 		rgb->caps.valid = true;
 	}
 
@@ -6743,10 +6725,6 @@ static void asus_usb_rgb_resume(struct asus_usb_rgb_dev *rgb)
 /*
  * ROG Xbox Ally X (RC74XA) Guide Button LED control
  */
-#define ALLY_XBOX_LED_CMD_SUPPORT 0x1B
-#define ALLY_XBOX_LED_CMD_BRIGHTNESS 0x20
-#define ALLY_XBOX_LED_CMD_EFFECT 0x21
-
 struct ally_xbox_led {
 	struct hid_device *hdev;
 	struct led_classdev cdev;
@@ -6769,7 +6747,7 @@ static int ally_xbox_led_apply(struct ally_xbox_led *led)
 	/* Set Effect: 5A D1 21 02 <effect> <speed> */
 	e_buf[0] = HID_ALLY_SET_REPORT_ID;
 	e_buf[1] = HID_ALLY_FEATURE_CODE_PAGE;
-	e_buf[2] = ALLY_XBOX_LED_CMD_EFFECT;
+	e_buf[2] = CMD_SET_XBOX_LED_EFFECT;
 	e_buf[3] = 0x02;
 	e_buf[4] = led->effect;
 	e_buf[5] = led->speed;
@@ -6781,13 +6759,13 @@ static int ally_xbox_led_apply(struct ally_xbox_led *led)
 	/* Set Brightness: 5A D1 20 01 <level> and 5D D1 20 01 <level> */
 	b_buf_5a[0] = HID_ALLY_SET_REPORT_ID;
 	b_buf_5a[1] = HID_ALLY_FEATURE_CODE_PAGE;
-	b_buf_5a[2] = ALLY_XBOX_LED_CMD_BRIGHTNESS;
+	b_buf_5a[2] = CMD_SET_XBOX_LED_BRIGHTNESS;
 	b_buf_5a[3] = 0x01;
 	b_buf_5a[4] = led->brightness;
 
 	b_buf_5d[0] = FEATURE_KBD_LED_REPORT_ID1; /* 0x5D */
 	b_buf_5d[1] = HID_ALLY_FEATURE_CODE_PAGE;
-	b_buf_5d[2] = ALLY_XBOX_LED_CMD_BRIGHTNESS;
+	b_buf_5d[2] = CMD_SET_XBOX_LED_BRIGHTNESS;
 	b_buf_5d[3] = 0x01;
 	b_buf_5d[4] = led->brightness;
 
@@ -6933,7 +6911,7 @@ static bool ally_check_xbox_led_support(struct hid_device *hdev)
 
 	set_buf[0] = HID_ALLY_SET_REPORT_ID;
 	set_buf[1] = HID_ALLY_FEATURE_CODE_PAGE;
-	set_buf[2] = ALLY_XBOX_LED_CMD_SUPPORT;
+	set_buf[2] = CMD_CHECK_XBOX_LED_SUPPORT;
 	set_buf[3] = 0x03;
 
 	ret = hid_hw_raw_request(hdev, HID_ALLY_SET_REPORT_ID, set_buf,
@@ -6959,16 +6937,17 @@ static bool ally_check_xbox_led_support(struct hid_device *hdev)
 		 ret, 8, get_buf);
 
 	return (get_buf[1] == HID_ALLY_FEATURE_CODE_PAGE &&
-		get_buf[2] == ALLY_XBOX_LED_CMD_SUPPORT &&
+		get_buf[2] == CMD_CHECK_XBOX_LED_SUPPORT &&
 		(get_buf[5] & 0x08));
 }
 
 static struct ally_xbox_led *ally_xbox_led_create(struct hid_device *hdev)
 {
+	struct asus_drvdata *drvdata = hid_get_drvdata(hdev);
 	struct ally_xbox_led *led;
 	int ret;
 
-	if (!ally_check_xbox_led_support(hdev))
+	if (!drvdata || !drvdata->has_xbox_features)
 		return NULL;
 
 	ret = hid_hw_open(hdev);
@@ -7856,6 +7835,18 @@ static int asus_probe(struct hid_device *hdev, const struct hid_device_id *id)
 			drvdata->rog_ally = ally;
 	}
 
+	if (is_vendor && (drvdata->quirks & QUIRK_ROG_ALLY_XPAD)) {
+		drvdata->has_xbox_features = ally_check_xbox_led_support(hdev);
+		if (drvdata->has_xbox_features) {
+			drvdata->xbox_led = ally_xbox_led_create(hdev);
+			if (IS_ERR(drvdata->xbox_led)) {
+				hid_warn(hdev, "Failed to create Xbox logo LED: %ld\n",
+					 PTR_ERR(drvdata->xbox_led));
+				drvdata->xbox_led = NULL;
+			}
+		}
+	}
+
 	if (!drvdata->usb_rgb_dev && asus_usb_rgb_can_initialize(drvdata, is_vendor)) {
 		drvdata->usb_rgb_dev = asus_usb_rgb_create(hdev);
 		if (IS_ERR(drvdata->usb_rgb_dev)) {
@@ -7865,15 +7856,6 @@ static int asus_probe(struct hid_device *hdev, const struct hid_device_id *id)
 			drvdata->usb_rgb_dev = NULL;
 		} else {
 			hid_info(hdev, "Created per-zone RGB controls\n");
-		}
-	}
-
-	if (!drvdata->xbox_led && is_vendor && (drvdata->quirks & QUIRK_ROG_ALLY_XPAD)) {
-		drvdata->xbox_led = ally_xbox_led_create(hdev);
-		if (IS_ERR(drvdata->xbox_led)) {
-			hid_warn(hdev, "Failed to create Xbox logo LED: %ld\n",
-				 PTR_ERR(drvdata->xbox_led));
-			drvdata->xbox_led = NULL;
 		}
 	}
 
