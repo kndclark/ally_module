@@ -835,6 +835,22 @@ static inline int ally_dev_get_report(struct hid_device *hdev, u8 *out, size_t l
 		HID_FEATURE_REPORT, HID_REQ_GET_REPORT);
 }
 
+static inline int ally_dev_output_report(struct hid_device *hdev, const u8 *buf, size_t len)
+{
+	u8 *dmabuf __free(kfree) = kmemdup(buf, len, GFP_KERNEL);
+	int ret;
+
+	if (!dmabuf)
+		return -ENOMEM;
+
+	ret = hid_hw_output_report(hdev, dmabuf, len);
+	if (ret == -ENOSYS)
+		ret = hid_hw_raw_request(hdev, buf[0], dmabuf, len,
+					 HID_OUTPUT_REPORT, HID_REQ_SET_REPORT);
+
+	return ret;
+}
+
 static void ally_resume_work_fn(struct work_struct *work)
 {
 	struct ally_handheld *ally = container_of(work, struct ally_handheld,
@@ -6099,7 +6115,7 @@ static int asus_usb_rgb_apply_brightness(struct asus_usb_rgb_zone *zone)
 		 * reports already applied the hardware level.
 		 */
 		hid_hw_power(rgb->hdev, PM_HINT_FULLON);
-		hid_hw_output_report(rgb->hdev, out_buf, sizeof(out_buf));
+		ally_dev_output_report(rgb->hdev, out_buf, sizeof(out_buf));
 		hid_hw_power(rgb->hdev, PM_HINT_NORMAL);
 	}
 
@@ -6739,7 +6755,6 @@ static int ally_xbox_led_apply(struct ally_xbox_led *led)
 	u8 b_buf_5a[ROG_ALLY_REPORT_SIZE] = { 0 };
 	u8 b_buf_5d[ROG_ALLY_REPORT_SIZE] = { 0 };
 	u8 e_buf[ROG_ALLY_REPORT_SIZE] = { 0 };
-	int ret;
 	int ret_eff, ret_5a, ret_5d;
 
 	guard(mutex)(&led->lock);
@@ -6756,7 +6771,7 @@ static int ally_xbox_led_apply(struct ally_xbox_led *led)
 	if (ret_eff < 0)
 		hid_warn(led->hdev, "Xbox LED effect SET_REPORT failed: %d\n", ret_eff);
 
-	/* Set Brightness: 5A D1 20 01 <level> and 5D D1 20 01 <level> */
+	/* Set Brightness: 5A D1 20 01 <level> (feature) and 5D D1 20 01 <level> (ep4 out) */
 	b_buf_5a[0] = HID_ALLY_SET_REPORT_ID;
 	b_buf_5a[1] = HID_ALLY_FEATURE_CODE_PAGE;
 	b_buf_5a[2] = CMD_SET_XBOX_LED_BRIGHTNESS;
@@ -6770,15 +6785,14 @@ static int ally_xbox_led_apply(struct ally_xbox_led *led)
 	b_buf_5d[4] = led->brightness;
 
 	ret_5a = ally_dev_set_report(led->hdev, b_buf_5a, sizeof(b_buf_5a));
-	ret_5d = ally_dev_set_report(led->hdev, b_buf_5d, sizeof(b_buf_5d));
 
 	/* Send to interrupt OUT ep4 matching Armoury Crate captures */
 	hid_hw_power(led->hdev, PM_HINT_FULLON);
-	ret = hid_hw_output_report(led->hdev, b_buf_5d, sizeof(b_buf_5d));
+	ret_5d = ally_dev_output_report(led->hdev, b_buf_5d, sizeof(b_buf_5d));
 	hid_hw_power(led->hdev, PM_HINT_NORMAL);
 
-	hid_info(led->hdev, "Applied Xbox LED: brightness=%u, effect=0x%02x, speed=0x%02x, set5a=%d, set5d=%d, ep4_ret=%d\n",
-		 led->brightness, led->effect, led->speed, ret_5a, ret_5d, ret);
+	hid_info(led->hdev, "Applied Xbox LED: brightness=%u, effect=0x%02x, speed=0x%02x, set_eff=%d, set5a=%d, ep4_ret=%d\n",
+		 led->brightness, led->effect, led->speed, ret_eff, ret_5a, ret_5d);
 
 	return 0;
 }
@@ -6982,7 +6996,6 @@ static struct ally_xbox_led *ally_xbox_led_create(struct hid_device *hdev)
 	}
 
 	ally_xbox_led_apply(led);
-	hid_info(hdev, "Registered Xbox logo LED control\n");
 
 	return led;
 }
@@ -7843,6 +7856,8 @@ static int asus_probe(struct hid_device *hdev, const struct hid_device_id *id)
 				hid_warn(hdev, "Failed to create Xbox logo LED: %ld\n",
 					 PTR_ERR(drvdata->xbox_led));
 				drvdata->xbox_led = NULL;
+			} else {
+				hid_info(hdev, "Created Xbox logo LED control\n");
 			}
 		}
 	}
