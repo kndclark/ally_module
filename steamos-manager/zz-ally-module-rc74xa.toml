@@ -28,9 +28,6 @@ friendly_name = "ROG Xbox Ally X"
 [gpu_performance]
 driver = "amdgpu"
 
-[gpu_power_profile]
-driver = "amdgpu"
-
 [performance_profile]
 platform_profile_name = "asus-wmi"
 suggested_default = "performance"
