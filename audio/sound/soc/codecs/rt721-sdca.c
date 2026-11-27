@@ -1080,7 +1080,7 @@ static void rt721_sdca_pde_wait_ps0(struct rt721_sdca_priv *rt721,
 		num_delays = ARRAY_SIZE(rt721_jack_pde_delays);
 	}
 
-	ret = sdca_asoc_pde_poll_actual_ps(&rt721->slave->dev, rt721->regmap,
+	ret = sdca_asoc_pde_poll_actual_ps(rt721->regmap,
 					   func, entity, SDCA_PDE_PS3,
 					   SDCA_PDE_PS0, delays, num_delays);
 	if (ret)
