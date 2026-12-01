@@ -1,14 +1,11 @@
-# Build artifacts
-*.ko
-*.ko.zst
 *.o
-*.mod
+*.ko
 *.mod.c
 *.mod.o
-*.order
+*.mod
 *.symvers
+*.order
 .*.cmd
-.tmp_versions/
-
-# Git branch temporary files
-repo_cleanup
+*.zst
+sniff_out.txt
+__pycache__/
