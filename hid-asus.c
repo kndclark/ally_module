@@ -891,6 +891,8 @@ static void ally_resume_work_fn(struct work_struct *work)
 		input_report_key(keyboard_input, KEY_F18, 0);
 		input_report_key(keyboard_input, KEY_F19, 0);
 		input_report_key(keyboard_input, KEY_F20, 0);
+		input_report_key(keyboard_input, KEY_F21, 0);
+		input_report_key(keyboard_input, KEY_F22, 0);
 		input_report_key(keyboard_input, KEY_PROG1, 0);
 		input_sync(keyboard_input);
 		input_put_device(keyboard_input);
@@ -900,6 +902,7 @@ static void ally_resume_work_fn(struct work_struct *work)
 		input_report_key(x_input, KEY_F16, 0);
 		input_report_key(x_input, KEY_F17, 0);
 		input_report_key(x_input, KEY_F18, 0);
+		input_report_key(x_input, KEY_F21, 0);
 		input_report_key(x_input, KEY_PROG1, 0);
 		input_sync(x_input);
 		input_put_device(x_input);
@@ -993,9 +996,11 @@ static bool handle_ctrl_alt_del(struct hid_device *hdev,
 }
 
 /*
- * The ROG Xbox Ally keeps the Ally's vendor code for its Armoury Crate button
- * but SteamOS consumes it as KEY_PROG1 (inputplumber's ally_type2 map), the
- * Ally's F16 convention being reserved for the Command Center button.
+ * The ROG Xbox Ally boards have a Share button the older Allys lack, and
+ * SteamOS gives them their own key convention (inputplumber's ally_type2
+ * map, fed by Valve's hid-asus-ally): Armoury Crate is F16, or F21 when
+ * held, and Share is PROG1, or F22 when held. Emit the same codes so the
+ * stock inputplumber profile works unchanged with this driver.
  */
 static bool ally_is_xbox_ally(void)
 {
@@ -1017,14 +1022,16 @@ static bool handle_ally_event(struct hid_device *hdev, struct ally_handheld *all
 	if (data[0] == 0x5A) {
 		switch (data[1]) {
 		case 0x38:
-			keycode = KEY_F19;
+			keycode = ally_is_xbox_ally() ? KEY_F21 : KEY_F19;
 			break;
 		case 0xA0:
+			keycode = ally_is_xbox_ally() ? KEY_PROG1 : KEY_RECORD;
+			break;
 		case 0xA4:
-			keycode = KEY_RECORD;
+			keycode = ally_is_xbox_ally() ? KEY_F22 : KEY_RECORD;
 			break;
 		case 0xA6:
-			keycode = ally_is_xbox_ally() ? KEY_PROG1 : KEY_F16;
+			keycode = KEY_F16;
 			break;
 		case 0xA7:
 			keycode = KEY_F17;
@@ -1392,6 +1399,12 @@ static const struct btn_code_map ally_btn_codes[] = {
 	{ BTN_TYPE_KB, 0x08, "KEY_F13" },
 	{ BTN_TYPE_KB, 0x10, "KEY_F14" },
 	{ BTN_TYPE_KB, 0x18, "KEY_F15" },
+	/*
+	 * Valve's names for the same two codes, the other way round. They are
+	 * what inputplumber writes, so they must send what Valve's driver sends.
+	 */
+	{ BTN_TYPE_KB, 0x18, "KB_F14" },
+	{ BTN_TYPE_KB, 0x10, "KB_F15" },
 	{ BTN_TYPE_KB, 0x0E, "KEY_GRAVE" }, // backtick
 	{ BTN_TYPE_KB, 0x16, "KEY_1" },
 	{ BTN_TYPE_KB, 0x1E, "KEY_2" },
@@ -1658,6 +1671,64 @@ static void ally_set_default_keyboard_mapping(struct ally_button_mapping *mappin
 		find_button_by_name("FN_M1");
 }
 
+static int ally_set_button_mapping(struct hid_device *hdev, struct ally_handheld *ally,
+				   struct button_pair_map *mapping);
+
+/**
+ * ally_reset_mappings() - Follow the mapping reset caused by a mode write
+ * @hdev: HID device of the configuration interface
+ * @ally: ally handheld structure
+ * @cfg: ally config, with config_mutex held by the caller
+ *
+ * Writing a gamepad mode makes the hardware reset that mode's button
+ * mappings to its defaults, so the cache is reset as well.
+ *
+ * On the Xbox Ally boards M1 and M2 keep their mapping: inputplumber remaps
+ * them once, when it attaches, and before it writes the mode. Losing that
+ * here, or on resume, would leave both buttons dead until it restarts.
+ */
+static void ally_reset_mappings(struct hid_device *hdev, struct ally_handheld *ally,
+				struct ally_config *cfg)
+{
+	const struct btn_code_map *m1, *m1_macro, *m2, *m2_macro;
+	struct button_pair_map *pair;
+	int ret;
+
+	lockdep_assert_held(&cfg->config_mutex);
+
+	if (!cfg->button_mappings)
+		return;
+
+	pair = &cfg->button_mappings[cfg->gamepad_mode].button_pairs[BTN_PAIR_M1M2 - 1];
+	m2 = pair->first.remap;
+	m2_macro = pair->first.macro;
+	m1 = pair->second.remap;
+	m1_macro = pair->second.macro;
+
+	if (cfg->gamepad_mode == ALLY_GAMEPAD_MODE_GAMEPAD)
+		ally_set_default_gamepad_mapping(cfg->button_mappings);
+	else if (cfg->gamepad_mode == ALLY_GAMEPAD_MODE_KEYBOARD)
+		ally_set_default_keyboard_mapping(cfg->button_mappings);
+
+	if (!ally_is_xbox_ally())
+		return;
+
+	if (m1 == pair->second.remap && m1_macro == pair->second.macro &&
+	    m2 == pair->first.remap && m2_macro == pair->first.macro)
+		return;
+
+	pair->pair_index = BTN_PAIR_M1M2;
+	pair->first.remap = m2;
+	pair->first.macro = m2_macro;
+	pair->second.remap = m1;
+	pair->second.macro = m1_macro;
+
+	/* On failure keep the cache: the next mode write tries again. */
+	ret = ally_set_button_mapping(hdev, ally, pair);
+	if (ret < 0)
+		hid_warn(hdev, "Failed to restore the M1/M2 mapping: %d\n", ret);
+}
+
 static ssize_t gamepad_mode_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct hid_device *hdev = to_hid_device(dev);
@@ -1705,15 +1776,18 @@ static ssize_t gamepad_mode_store(struct device *dev, struct device_attribute *a
 		return -ENODEV;
 
 	mode = sysfs_match_string(ally_gamepad_mode_text, buf);
-	if (mode < 0) {
+	if (mode >= 0) {
+		/* Convert the index of the text mode array to the byte
+		 * that will be accepted by the ally MCU.
+		 */
+		mode_byte = ally_gamepad_mode[mode];
+	} else if (kstrtou8(buf, 0, &mode_byte) ||
+		   (mode_byte != ALLY_GAMEPAD_MODE_GAMEPAD &&
+		    mode_byte != ALLY_GAMEPAD_MODE_KEYBOARD)) {
+		/* Valve's driver, hence inputplumber, uses the MCU's number */
 		hid_err(hdev, "Unknown gamepad mode\n");
-		return mode;
+		return -EINVAL;
 	}
-
-	/* Convert the index of the text mode array to the byte
-	 * that will be accepted by the ally MCU.
-	 */
-	mode_byte = ally_gamepad_mode[mode];
 
 	guard(mutex)(&cfg->config_mutex);
 
@@ -1732,16 +1806,9 @@ static ssize_t gamepad_mode_store(struct device *dev, struct device_attribute *a
 	 * reads from sysfs reflect what the firmware is actually
 	 * using.
 	 */
-	if (cfg->button_mappings) {
-		struct ally_button_mapping *mappings = cfg->button_mappings;
+	ally_reset_mappings(hdev, ally, cfg);
 
-		if (mode_byte == ALLY_GAMEPAD_MODE_GAMEPAD)
-			ally_set_default_gamepad_mapping(mappings);
-		else if (mode_byte == ALLY_GAMEPAD_MODE_KEYBOARD)
-			ally_set_default_keyboard_mapping(mappings);
-	}
-
-	hid_dbg(hdev, "Set gamepad mode to %s\n", ally_gamepad_mode_text[mode]);
+	hid_dbg(hdev, "Set gamepad mode to %u\n", mode_byte);
 
 	return count;
 }
@@ -1817,12 +1884,7 @@ static int ally_restore_gamepad_mode(struct hid_device *hdev,
 	if (ret < 0)
 		return ret;
 
-	if (cfg->button_mappings) {
-		if (cfg->gamepad_mode == ALLY_GAMEPAD_MODE_GAMEPAD)
-			ally_set_default_gamepad_mapping(cfg->button_mappings);
-		else if (cfg->gamepad_mode == ALLY_GAMEPAD_MODE_KEYBOARD)
-			ally_set_default_keyboard_mapping(cfg->button_mappings);
-	}
+	ally_reset_mappings(hdev, ally, cfg);
 
 	return 0;
 }
@@ -4549,7 +4611,8 @@ static bool ally_x_raw_event(struct input_dev *input, struct hid_device *hdev,
 		if (size < 2)
 			return false;
 
-		input_report_key(input, KEY_PROG1, data[1] == 0x38);
+		input_report_key(input, ally_is_xbox_ally() ? KEY_F21 : KEY_PROG1,
+				 data[1] == 0x38);
 		input_report_key(input, KEY_F16, data[1] == 0xA6);
 		input_report_key(input, KEY_F17, data[1] == 0xA7);
 		input_report_key(input, KEY_F18, data[1] == 0xA8);
@@ -4780,6 +4843,8 @@ static int ally_x_setup_input(struct hid_device *hdev, struct ally_handheld *all
 	input_set_capability(input, EV_KEY, KEY_F16);
 	input_set_capability(input, EV_KEY, KEY_F17);
 	input_set_capability(input, EV_KEY, KEY_F18);
+	if (ally_is_xbox_ally())
+		input_set_capability(input, EV_KEY, KEY_F21);
 	input_set_capability(input, EV_KEY, BTN_TRIGGER_HAPPY);
 	input_set_capability(input, EV_KEY, BTN_TRIGGER_HAPPY1);
 
@@ -5052,7 +5117,7 @@ static struct ally_handheld *hid_asus_ally_probe(struct hid_device *hdev)
 			/*
 			 * Vendor button events are reported on this device. Its
 			 * descriptor declares the keyboard page's F13-F24, which
-			 * covers the Ally's F16-F19 codes, but not KEY_PROG1.
+			 * covers the Ally's F16-F22 codes, but not KEY_PROG1.
 			 */
 			if (ally_is_xbox_ally())
 				input_set_capability(hidinput->input, EV_KEY, KEY_PROG1);
@@ -8255,7 +8320,65 @@ static struct hid_driver asus_driver = {
 	.event			= asus_event,
 	.raw_event		= asus_raw_event
 };
-module_hid_driver(asus_driver);
+
+/*
+ * inputplumber only sets up M1/M2 and trigger haptics when the controller's
+ * HID driver carries the name of Valve's. SteamOS expects that on the Xbox
+ * Ally boards, so bind their controller under it.
+ */
+static const struct hid_device_id asus_rog_ally_devices[] = {
+	{ HID_USB_DEVICE(USB_VENDOR_ID_ASUSTEK,
+	    USB_DEVICE_ID_ASUSTEK_ROG_NKEY_ALLY),
+	  QUIRK_USE_KBD_BACKLIGHT | QUIRK_ROG_NKEY_KEYBOARD | QUIRK_ROG_ALLY_XPAD },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_ASUSTEK,
+	    USB_DEVICE_ID_ASUSTEK_ROG_NKEY_ALLY_X),
+	  QUIRK_USE_KBD_BACKLIGHT | QUIRK_ROG_NKEY_KEYBOARD | QUIRK_ROG_ALLY_XPAD },
+	{ }
+};
+
+static struct hid_driver asus_rog_ally_driver = {
+	.name			= "asus_rog_ally",
+	.id_table		= asus_rog_ally_devices,
+	.report_fixup		= asus_report_fixup,
+	.probe			= asus_probe,
+	.remove			= asus_remove,
+	.input_mapping		= asus_input_mapping,
+	.input_configured	= asus_input_configured,
+	.reset_resume		= pm_ptr(asus_reset_resume),
+	.resume			= pm_ptr(asus_resume),
+	.event			= asus_event,
+	.raw_event		= asus_raw_event
+};
+
+static bool asus_rog_ally_registered;
+
+static int __init asus_init(void)
+{
+	int ret;
+
+	/* Both tables list the Ally: the driver registered first gets it. */
+	if (ally_is_xbox_ally()) {
+		ret = hid_register_driver(&asus_rog_ally_driver);
+		if (ret)
+			return ret;
+		asus_rog_ally_registered = true;
+	}
+
+	ret = hid_register_driver(&asus_driver);
+	if (ret && asus_rog_ally_registered)
+		hid_unregister_driver(&asus_rog_ally_driver);
+
+	return ret;
+}
+module_init(asus_init);
+
+static void __exit asus_exit(void)
+{
+	hid_unregister_driver(&asus_driver);
+	if (asus_rog_ally_registered)
+		hid_unregister_driver(&asus_rog_ally_driver);
+}
+module_exit(asus_exit);
 
 MODULE_IMPORT_NS("ASUS_WMI");
 MODULE_LICENSE("GPL");
