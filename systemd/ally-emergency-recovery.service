@@ -6,7 +6,7 @@ Before=emergency.target rescue.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'rm -rf /lib/modules/*/updates/ally /lib/firmware/ti/audio/tas2783/1954-*.bin.zst && depmod -a'
+ExecStart=/bin/sh -c 'rm -rf /lib/modules/*/updates/ally; find /lib/firmware/ti/audio/tas2783/ -name "1954-[01]-0-0x[8B].bin.zst" -lname "1AC4-*" -delete; depmod -a'
 RemainAfterExit=no
 
 [Install]

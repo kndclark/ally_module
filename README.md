@@ -1,8 +1,23 @@
 # ROG Ally X Driver (`hid-asus`)
 
-An enhanced build of the Linux `hid-asus` kernel driver for the **ASUS ROG Ally X**
-(`0b05:1b4c`) on SteamOS, adding joystick-ring RGB control, SteamOS Game Mode
-integration, and suspend/resume stability.
+Drivers and configuration for the **ASUS ROG Ally X** (`0b05:1b4c`) and the
+**ROG Xbox Ally X20** (board RC74XA, same USB ID) on SteamOS: joystick-ring RGB
+control, SteamOS Game Mode integration, suspend/resume stability, and on the X20
+the gyro and speakers.
+
+What `sudo ./install.sh` installs depends on the device:
+
+| Device | Controller driver | What this repository adds |
+|---|---|---|
+| ROG Ally X | `hid-asus` from this repository | RGB control, suspend/resume handling, turbo and response curves |
+| X20, default | **Stock SteamOS driver** | RGB effects and Xbox button light (`ally-rgb`), gyro (`ally-imu`), speaker profile, TDP and GPU controls |
+| X20, `--full-driver` | `hid-asus` from this repository | All of the above, except that `hid-asus` provides the LED devices |
+
+SteamOS 3.11 runs the X20's controller itself - buttons, M1/M2 remapping, trigger
+haptics, power limits - so there this repository only fills the gaps that remain.
+
+> **Status:** `ally-rgb`, `ally-imu` and the X20 changes to `hid-asus` are built
+> against SteamOS 3.11's kernel (7.3.5) but have not run on a device yet.
 
 It builds on the upstream ROG Ally work by Denis Benato (NeroReflex) and Luke Jones.
 Changes here are developed against, and periodically upstreamed into, that tree.
@@ -13,9 +28,10 @@ Changes here are developed against, and periodically upstreamed into, that tree.
 
 ### Joystick-ring RGB
 
-The Ally X's two joystick rings are exposed as a single multicolor LED device at
+The two joystick rings are exposed as a single multicolor LED device at
 `/sys/class/leds/go_s:rgb:joystick_rings`, driven over the Aura `0x5A`/`0x5D`
-protocol.
+protocol. It comes from `hid-asus` with the full driver, and from the small
+`ally-rgb` module beside the stock driver.
 
 | Attribute | Purpose |
 |---|---|
@@ -26,8 +42,8 @@ protocol.
 | `direction` / `direction_index` | `forward` or `reverse` for directional effects |
 | `enabled` / `enabled_index` | Output on/off |
 
-Five effects are supported on this model: **`monocolor`, `breathe`, `chroma`,
-`rainbow`, `strobe`**. The driver advertises them through `effect_index`, so
+Five effects are supported: **`monocolor`, `breathe`, `chroma`, `rainbow`,
+`strobe`**. The Xbox Ally boards add `reactive`. The driver advertises them through `effect_index`, so
 userspace never has to hardcode the list.
 
 The LED registers as `LED_COLOR_ID_RGB` rather than the generic
@@ -39,14 +55,22 @@ device registers, so a lit default would light the rings on every cold boot
 before the desktop restores the user's own settings. This matches `hid-playstation`,
 which likewise leaves intensities at zero until userspace asks for something.
 
+**Two ring devices on the X20.** The stock driver registers its own,
+`ally:rgb:joystick_rings`, with colour and brightness but no effects. Both drive
+the same LEDs and the last write wins, so use one or the other. Steam's LED panel
+only looks for the `go_s:` one.
+
+**Xbox button light** (Xbox Ally boards): `/sys/class/leds/ally:white:xbox_logo`,
+with `brightness` `0`-`3`, `effect` (see `available_effects`) and `speed`.
+
 ### SteamOS Game Mode integration
 
 Steam's LED panel recognises devices by a fixed list of sysfs names and effect
 strings, neither of which is documented. Two consequences shape this driver:
 
-- The LED device is named `go_s:rgb:joystick_rings`. Steam enumerates exactly
-  three paths and this is one of them; under any other name the RGB menu does
-  not appear at all.
+- The LED device is named `go_s:rgb:joystick_rings`. Steam looks for a
+  short fixed list of names and this is one of them; under any other name,
+  including the stock driver's `ally:`, the RGB menu does not appear at all.
 - The solid-colour effect is called `monocolor`. Steam only renders its colour
   picker for effect names it knows, and `monocolor` is on that list while
   `static` is not. `static` is still accepted when writing, for tools that use
@@ -55,28 +79,74 @@ strings, neither of which is documented. Two consequences shape this driver:
 This vocabulary matches the upstream Lenovo Legion Go / Go S drivers, which is
 the convention Valve's client is written against.
 
-On the ROG Xbox Ally X (RC74XA) the Quick Access Menu needs three things
-stock SteamOS lacks for that board, and `install.sh` supplies all three:
+### X20 buttons
 
-- **An InputPlumber profile.** The Armoury Crate button sends `KEY_PROG1`,
-  which InputPlumber turns into the Quick Access Menu for a device it
-  matches by DMI. Its stock `50-rog_xbox_ally.yaml` stops at RC73XA.
-  `inputplumber/zz-ally-module-rc74xa.yaml` is that file matching RC74XA
-  instead, with the `go_s:rgb:` LED name, and is installed to
-  `/usr/share/inputplumber/devices/`.
-- **A steamos-manager device file.** steamos-manager offers the menu's TDP
-  and GPU controls only for a device it matches by DMI, and its stock files
-  stop at RC73XA. `steamos-manager/zz-ally-module-rc74xa.toml` adapts the
+Stock SteamOS decides what the buttons do, with either driver:
+
+| Button | Action |
+|---|---|
+| Armoury Crate | Steam's on-screen keyboard |
+| Share | Quick Access Menu |
+| M1 / M2 | Back buttons, remappable in Steam Input |
+
+A short vibration when Armoury Crate is pressed is SteamOS's, not a fault. Earlier
+versions of this repository installed an InputPlumber profile that put the Quick
+Access Menu on Armoury Crate; SteamOS 3.11 has its own profile for the board, and
+`install.sh` removes ours.
+
+### X20 TDP and GPU controls
+
+- **A steamos-manager device file.** steamos-manager offers the Quick Access
+  Menu's TDP and GPU controls only for a device it matches by DMI, and its stock
+  files stop at RC73XA. `steamos-manager/zz-ally-module-rc74xa.toml` adapts the
   RC73XA entry and is installed to `/usr/share/steamos-manager/devices/`.
-- **asus-armoury power limits.** The stock module has none for RC74XA, so
-  every `ppt_*` attribute fails with `ENODEV`. `platform/asus-armoury` adds
-  them.
+- **asus-armoury power limits.** SteamOS 3.11 has them. On older kernels every
+  `ppt_*` attribute fails with `ENODEV`, and `--full-driver` installs the patched
+  build from `platform/asus-armoury`.
 
-Each comes with a gate that notices when SteamOS catches up. The profile and
-the device file are removed once a stock file matches the board's DMI, and
-the patched asus-armoury is skipped once the stock module names the board.
-`sudo ./install.sh --check` reports where all three stand. Reboot after
-installing for the button and the controls to work.
+`install.sh` drops each one once SteamOS covers it: the device file when a stock
+file matches the board's DMI, the patched asus-armoury when the stock module
+names the board. `sudo ./install.sh --check` reports where both stand.
+
+### Gyro
+
+Some X20 units carry an ICM-42607 motion sensor instead of the BMI323 that the
+stock kernel and InputPlumber profile expect, and have no gyro. `ally-imu` drives
+that chip and presents it under the name the stock profile looks for. It does
+nothing on other boards, and `install.sh` skips it once the stock kernel has a
+driver for the chip.
+
+The axis order is worked out from the ACPI tables and the stock profile's mount
+matrix, not measured. If tilting moves the view the wrong way, try the other
+candidate, which takes effect immediately:
+
+```bash
+echo '-y,-x,z' | sudo tee /sys/module/ally_imu/parameters/axes
+```
+
+The value is the sensor axes to report as x, y and z, each with an optional minus
+sign; the default is `y,x,z`. To keep a setting across reboots (a SteamOS update
+may remove this file):
+
+```bash
+echo 'options ally_imu axes=-y,-x,z' | sudo tee /etc/modprobe.d/ally-imu.conf
+```
+
+### Speakers
+
+The X20's internal speakers (two TAS2783 amplifiers on SoundWire) need an ALSA UCM
+profile that SteamOS 3.11 does not ship. `install.sh` adds it, and leaves SteamOS's
+copy alone once there is one. For older kernels without the sound drivers, see
+"Audio modules" below.
+
+---
+
+## The full driver
+
+`hid-asus` from this repository replaces the stock controller driver. It is the
+only mode on the ROG Ally X, and `--full-driver` selects it on the X20, where it
+sends the same key codes and uses the same driver name as the stock one so that
+SteamOS's own InputPlumber profile keeps working.
 
 ### Suspend and resume
 
@@ -105,8 +175,8 @@ double press.
 
 ## Requirements
 
-- ROG Ally X (`0b05:1b4c`). Other Ally models are partially supported by the
-  shared code paths but are not tested here.
+- ROG Ally X, or ROG Xbox Ally X20 on SteamOS 3.11 or later. Other Ally models
+  are partially supported by the shared code paths but are not tested here.
 - A password set for the `deck` user - SteamOS needs one for `sudo`.
 - Clone somewhere under `/home/deck/` so the checkout survives SteamOS updates.
 
@@ -117,20 +187,32 @@ cd ally_module
 sudo ./install.sh
 ```
 
-The script unlocks the read-only filesystem, installs build dependencies,
-compiles the module out of tree against your running kernel, backs up the stock
-driver, and reloads. Compilation runs as your own user, so the checkout stays
-buildable afterwards.
+The script unlocks the read-only filesystem, installs build dependencies and
+compiles the modules out of tree against your running kernel. Compilation runs as
+your own user, so the checkout stays buildable afterwards. Modules go to
+`/lib/modules/<version>/updates/ally`; the stock ones are not overwritten.
+
+On the X20 the stock driver stays loaded, and each added module is loaded once
+before it is installed, so one that fails is never loaded at boot. Reboot once
+afterwards for the gyro, speakers and Quick Access Menu controls. With the full
+driver, the script swaps the controller driver on the spot.
 
 Useful flags:
 
 ```bash
-sudo ./install.sh --check     # report which driver owns each interface, change nothing
-sudo ./uninstall.sh           # restore the stock driver from backup
+sudo ./install.sh --check        # report what is in place, change nothing
+sudo ./install.sh --full-driver  # X20: replace the stock controller driver too
+sudo ./install.sh --audio        # also build the out-of-tree audio modules
+sudo ./uninstall.sh              # remove everything the installer added
 ```
 
-> **After a SteamOS update:** system updates replace the kernel and revert
-> drivers. Re-run `sudo ./install.sh` to reinstall.
+> **After a SteamOS update:** system updates replace the kernel and remove what
+> was installed here. Run `git pull` and `sudo ./install.sh` again.
+
+To go from `--full-driver` back to the default on the X20, run `sudo ./install.sh`
+and reboot. `uninstall.sh` also needs a reboot: the driver in use stays loaded
+until then, because swapping controller drivers on a running system can hard-reset
+it.
 
 ### Checking it worked
 
@@ -139,17 +221,24 @@ sudo ./install.sh --check
 cat /sys/class/leds/go_s:rgb:joystick_rings/effect_index
 ```
 
-`--check` should report every ROG Ally interface bound to our driver. If an
-interface shows no driver at all, the most common cause is a leftover
-`blacklist hid_asus` in `/etc/modprobe.d/` - `--check` looks for that and says so.
+With the full driver, `--check` should report every ROG Ally interface as `(ours)`.
+On an X20 in the default mode it lists the stock modules instead, followed by the
+LED device and the gyro. If an interface shows no driver at all, the most common
+cause is a leftover `blacklist hid_asus` in `/etc/modprobe.d/` - `--check` looks
+for that and says so.
 
 ---
 
-### Audio (ROG Xbox Ally X / RC74XA)
+## Audio modules
 
-The ASUS ROG Xbox Ally X (RC74XA) uses SoundWire audio with dual Texas Instruments TAS2783 smart amplifiers and a Realtek ALC721 / RT721 codec on AMD ACP 7.0 (Strix Point). Stock SteamOS kernels do not yet configure SoundWire on this board, leaving internal audio non-functional.
+The X20 uses SoundWire audio with dual Texas Instruments TAS2783 smart amplifiers
+and a Realtek ALC721 / RT721 codec on AMD ACP 7.0 (Strix Point). Kernels before
+SteamOS 3.11's did not set this up, which left internal audio non-functional.
 
-This repository includes out-of-tree audio drivers ported from Matthew Schwartz's audio branch (`matts/7.2/rog-ally-x20-audio`), providing:
+For those kernels, `audio/` holds out-of-tree drivers ported from Matthew
+Schwartz's audio branch (`matts/7.2/rog-ally-x20-audio`). The installer skips them
+when SteamOS supports the board, on the assumption that its sound drivers then work
+too; `--audio` installs them anyway and `--no-audio` never does. They provide:
 - SoundWire probe override and machine driver entry for ACP 7.0 on ASUS RC74XA
 - TAS2783 smart amplifier driver with UEFI Speaker ID detection and volume persistence across resets
 - RT721 SDCA codec driver with PS0 power state synchronization
@@ -162,13 +251,14 @@ Special thanks and credit to **Matthew Schwartz** (<matthew.schwartz@linux.dev>)
 ## Differences from the kernel-tree version
 
 This out-of-tree build is kept byte-identical to the upstream submission except
-for four deliberate accommodations, so changes can move between the two freely:
+for five deliberate accommodations, so changes can move between the two freely:
 
 | Difference | Reason |
 |---|---|
 | Local `asus-wmi.h` and `zenbook_compat.h` includes | Headers the SteamOS kernel does not ship |
 | `kzalloc_obj(*attr, GFP_KERNEL)` | This kernel predates the single-argument form |
 | `go_s:rgb:` LED name prefix | Steam's device allowlist; upstream uses `asus:rgb:` |
+| `asus_rog_ally` driver name and stock key codes on the Xbox Ally boards | SteamOS's InputPlumber profile expects both |
 | `asus-wmi-stub` module | Satisfies WMI symbols without the full platform driver |
 
 The LED name spoof is marked `NOT FOR UPSTREAM` in the source. It exists because

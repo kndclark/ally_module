@@ -4,8 +4,9 @@
 # steamos-manager only offers TDP and GPU controls to the Quick Access Menu
 # for a device it matches by DMI, and its stock files list RC73XA and RC73YA
 # but not RC74XA. This adapts the RC73XA entry from rog-ally-series.toml:
-# same TDP method (asus-armoury firmware attributes, which ally_module's
-# patched asus-armoury provides for RC74XA), same GPU and profile drivers.
+# same TDP method (asus-armoury firmware attributes, present for RC74XA since
+# SteamOS 3.11, before that in ally_module's patched asus-armoury), same GPU
+# and profile drivers.
 #
 # install.sh removes this file once a stock device file matches the board.
 

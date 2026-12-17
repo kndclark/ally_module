@@ -1,7 +1,8 @@
 #!/bin/bash
 
-# ROG Ally X LED Module Uninstaller for SteamOS
-# This script reverts the driver patch and restores the original system driver.
+# ROG Ally module uninstaller for SteamOS
+# Removes everything install.sh adds, in either of its modes, and leaves the
+# controller to the stock driver.
 
 set -e
 
@@ -39,11 +40,25 @@ fi
 
 # --- 2. Restoration Logic ---
 
+# Where our full driver is installed it also owns the controller right now.
+FULL_DRIVER=false
+if [ -e "$UPDATES_PATH/drivers/hid/$MODULE_ZST" ]; then
+    FULL_DRIVER=true
+fi
+
 # Turn off LEDs while driver is still active
-log "Turning off LED rings..."
-for led_path in /sys/class/leds/*:rgb:joystick_rings/brightness; do
+log "Turning off the joystick rings and the Xbox button light..."
+for led_path in /sys/class/leds/*:rgb:joystick_rings/brightness \
+                /sys/class/leds/ally:white:xbox_logo/brightness; do
     if [ -f "$led_path" ]; then
         echo 0 > "$led_path" 2>/dev/null || warn "Could not turn off LED at $led_path"
+    fi
+done
+
+# The modules that work beside the stock driver can go right away.
+for mod in ally_rgb ally_imu; do
+    if [ -d "/sys/module/$mod" ] && ! rmmod "$mod"; then
+        warn "$mod is in use; it is gone after the next reboot."
     fi
 done
 
@@ -76,34 +91,42 @@ for rel in "${stock_files[@]}"; do
     elif [ -d "$stock_dir" ]; then
         cand=$(find "$stock_dir" -type f -name "$(basename "$dst")" 2>/dev/null | head -n 1)
         if [ -n "$cand" ] && [ -f "$cand" ]; then
-            log "Restoring pristine stock $rel from package extract..."
-            cp -f "$cand" "$dst"
+            # After an OS update the extracted package is for an older kernel:
+            # its modules would replace good ones and not load.
+            if [[ "$(modinfo -F vermagic "$cand" 2>/dev/null)" != "$(uname -r) "* ]]; then
+                warn "Ignoring $cand: it was not built for this kernel."
+            elif ! cmp -s "$cand" "$dst" 2>/dev/null; then
+                log "Restoring pristine stock $rel from package extract..."
+                cp -f "$cand" "$dst"
+            fi
         fi
     fi
 done
 rm -f "${base_kdir}/drivers/hid/asus-wmi-stub.ko.zst"
 
-# Remove TAS2783 firmware symlinks
+# Remove our TAS2783 firmware symlinks; SteamOS ships real files by this name
 fw_dir="/lib/firmware/ti/audio/tas2783"
 for fw in 1954-1-0-0x8.bin.zst 1954-1-0-0xB.bin.zst 1954-0-0-0x8.bin.zst 1954-0-0-0xB.bin.zst; do
-    if [ -L "$fw_dir/$fw" ]; then
+    if [[ "$(readlink "$fw_dir/$fw")" == 1AC4-* ]]; then
         log "Removing firmware symlink $fw..."
         rm -f "$fw_dir/$fw"
     fi
 done
 
-# Remove TAS2783 UCM profiles
+# Remove TAS2783 UCM profiles, unless SteamOS has come to ship them itself
 log "Removing TAS2783 UCM profiles..."
-rm -f /usr/share/alsa/ucm2/sof-soundwire/tas2783.conf
-rm -f /usr/share/alsa/ucm2/codecs/tas2783/init.conf
+for f in sof-soundwire/tas2783.conf codecs/tas2783/init.conf; do
+    if ! pacman -Qqo "/usr/share/alsa/ucm2/$f" >/dev/null 2>&1; then
+        rm -f "/usr/share/alsa/ucm2/$f"
+    fi
+done
 rmdir /usr/share/alsa/ucm2/codecs/tas2783 2>/dev/null || true
 
 # Remove the RC74XA steamos-manager device file (QAM TDP and GPU controls)
 log "Removing steamos-manager RC74XA device file..."
 rm -f /usr/share/steamos-manager/devices/zz-ally-module-rc74xa.toml
 
-# Remove the RC74XA InputPlumber profile (Armoury Crate button's QAM)
-log "Removing InputPlumber RC74XA profile..."
+# Remove the RC74XA InputPlumber profile that earlier versions installed
 rm -f /usr/share/inputplumber/devices/zz-ally-module-rc74xa.yaml
 
 # Remove emergency recovery guard service
@@ -142,29 +165,24 @@ fi
 log "Updating dependency map..."
 depmod -a
 
-log "Reloading stock module..."
-if lsmod | grep -q "${MODULE_NAME//-/_}"; then
-    modprobe -r "${MODULE_NAME//-/_}"
-fi
-modprobe "${MODULE_NAME//-/_}" || warn "Original module failed to load. It may have been removed."
+# Deliberately no driver swap here: unloading a controller driver while its
+# interfaces are bound can hard-reset the machine (see install.sh, step 7).
 
-# Report what actually owns the hardware now. A successful modprobe does not
-# mean the interfaces got bound, and an unbound Ally is indistinguishable from
-# broken hardware from userspace.
-log "Verifying driver binding on every ROG Ally interface..."
-sleep 1
+# Report what actually owns the hardware now: an unbound Ally is
+# indistinguishable from broken hardware from userspace.
+log "Checking the driver on every ROG Ally interface..."
 found=0
 for dev in /sys/bus/hid/devices/*; do
     real=$(readlink -f "$dev")
     usbdev=$(dirname "$(dirname "$real")")
-    vid=$(cat "$usbdev/idVendor" 2>/dev/null)
-    pid=$(cat "$usbdev/idProduct" 2>/dev/null)
+    vid=$(cat "$usbdev/idVendor" 2>/dev/null || true)
+    pid=$(cat "$usbdev/idProduct" 2>/dev/null || true)
     case "$vid:$pid" in
         0b05:1abe|0b05:1b4c) ;;
         *) continue ;;
     esac
     found=1
-    if [ -e "$dev/driver" ]; then
+    if [ -L "$dev/driver" ]; then
         log "  $(basename "$dev") -> $(basename "$(readlink -f "$dev/driver")")"
     else
         warn "  $(basename "$dev") has NO driver bound"
@@ -173,4 +191,9 @@ done
 [ "$found" -eq 1 ] || warn "No ROG Ally HID interfaces found - is the controller connected?"
 
 log "Uninstallation complete!"
+if [ "$FULL_DRIVER" = true ]; then
+    warn "Our controller driver stays loaded until you reboot; the stock one takes over then."
+else
+    log "Reboot once so that running services drop the removed files."
+fi
 warn "Note: If you re-enabled read-only mode manually, remember to lock it if desired: sudo steamos-readonly enable"
