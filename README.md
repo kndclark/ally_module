@@ -16,8 +16,11 @@ What `sudo ./install.sh` installs depends on the device:
 SteamOS 3.11 runs the X20's controller itself - buttons, M1/M2 remapping, trigger
 haptics, power limits - so there this repository only fills the gaps that remain.
 
-> **Status:** `ally-rgb`, `ally-imu` and the X20 changes to `hid-asus` are built
-> against SteamOS 3.11's kernel (7.3.5) but have not run on a device yet.
+> **Status:** on an X20 with SteamOS 3.11 (kernel 7.3.5), the default install gives
+> working ring lighting from Steam's menu, TDP and GPU controls, buttons and
+> speakers. `ally-imu` delivers motion data to Steam's virtual controller, but gyro
+> has not been seen working in Steam yet. Sleep and wake with these modules, and
+> the X20 changes to `hid-asus` (`--full-driver`), are untested.
 
 It builds on the upstream ROG Ally work by Denis Benato (NeroReflex) and Luke Jones.
 Changes here are developed against, and periodically upstreamed into, that tree.
